@@ -392,6 +392,7 @@ $env:PSModulePath = (@("$root/staged", $priorModules) -join [IO.Path]::PathSepar
 Import-Module DataAgent.Test -RequiredVersion 0.12.1
 $result = @(Test-DataAgent)
 Assert (@($result | Where-Object { $_ -is [IO.FileInfo] -and $_.Name -eq 'output.csv' }).Count -eq 1) 'staged optional test package exercises bundled formatter'
+. "$PSScriptRoot/preview.ps1"
 $env:PSModulePath = $priorModules
 Set-Location $before
 "PASS: $checks checks; evidence: $root"
