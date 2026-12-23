@@ -3,7 +3,9 @@ function Test-DataAgent {
     param(
         [Parameter(ParameterSetName='Fixture', Position=0)] [string] $FixturePath = "$PSScriptRoot/synthetic.csv",
         [Parameter(ParameterSetName='Job', Mandatory)] $Config,
-        [Parameter(ParameterSetName='Job')] [ValidateNotNullOrEmpty()] [string] $Target
+        [Parameter(ParameterSetName='Job')] [ValidateNotNullOrEmpty()] [string] $Target,
+        [Parameter(ParameterSetName='Job')] [ValidateNotNullOrEmpty()] [string] $Day,
+        [Parameter(ParameterSetName='Job')] [ValidateNotNullOrEmpty()] [string] $Through
     )
     if ($PSCmdlet.ParameterSetName -eq 'Job') {
         $ErrorActionPreference = 'Stop'
@@ -18,6 +20,24 @@ function Test-DataAgent {
 
         # select the work, never the live routes, cleanup or sent receipts
         $job = @{ directory = $directory; src = $Config.src; fmt = $Config.fmt; file_format = $Config.file_format }
+        if ($Through -and !$Day) { throw '-Through requires -Day.' }
+        if ($Day) {
+            $culture = [cultureinfo]::InvariantCulture
+            $first = [DateOnly]::ParseExact($Day, 'yyyyMMdd', $culture)
+            $last = if ($Through) { [DateOnly]::ParseExact($Through, 'yyyyMMdd', $culture) } else { $first }
+            if ($last -lt $first) { throw '-Through is before -Day.' }
+            if ($job.src.adapter -ne 'sql' -or $job.src.args.DisableVariables) { throw 'day input requires sql with variables enabled.' }
+
+            # only replace the two slots the query opted into, never rewrite the query
+            $vars = @($job.src.args.Variable)
+            foreach ($name in 'FromDay', 'UntilDay') {
+                if (@($vars -match "^$name=").Count -ne 1 -or "$name=auto" -cnotin $vars) { throw "expected one $name=auto" }
+            }
+            $job.src = @{} + $job.src
+            $job.src.args = @{} + $job.src.args
+            $until = $last.AddDays(1).ToString('yyyyMMdd', $culture)
+            $job.src.args.Variable = $vars -replace '^FromDay=auto$', "FromDay=$Day" -replace '^UntilDay=auto$', "UntilDay=$until"
+        }
         if ($Target) {
             $targets = Get-Content -LiteralPath (Join-Path $directory 'test-targets.json') -Raw | ConvertFrom-Json -AsHashtable
             if ($targets[$Target] -isnot [Collections.IDictionary] -or !$targets[$Target].adapter) { throw "unknown test target: $Target" }

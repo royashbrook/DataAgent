@@ -40,6 +40,17 @@ the path or hashtable selects the real source, formatter and output name. logs a
 
 `-Target` actually sends. it looks up one destination in the job folder's separate `test-targets.json`, for example `{"qa":{"adapter":"./capture.ps1","args":{}}}`. a missing name fails before the source runs. only put approved test routes there. leave live delivery secrets out of the test environment.
 
+for a SQL preview, pass a day or an inclusive range:
+
+```powershell
+Test-DataAgent -Config ./settings.json -Day 20240229
+Test-DataAgent -Config ./settings.json -Day 20261230 -Through 20261231
+```
+
+opt in with `"Variable": ["FromDay=auto", "UntilDay=auto"]` in `src.args` alongside any other SQL variables. the query must use both: `$(FromDay)` is the first day and `$(UntilDay)` is the day **after** the last, both yyyyMMdd. the second example passes 20261230 and 20270101 in one call. filter from the first inclusive to the second exclusive. let the query choose its usual window when both are `auto`. no dates supplied means no variable changes.
+
+this sets query inputs, not the clock, file names or live delivery. the runner cannot tell whether the query used the inputs. check date boundaries and the normal window before adopting a query.
+
 from a checkout, add the repo and `testing` directory to PSModulePath. install the helper versions listed in `.github/workflows/test.yml`, then run:
 
 ```powershell
