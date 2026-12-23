@@ -29,6 +29,17 @@ the runner sets location to the settings file's folder, the calling script's dir
 
 optional `DataAgent.Test` exports Test-DataAgent: a synthetic CSV input through the real runner and formatter in a temporary directory. `-FixturePath` selects another synthetic fixture. no production mock mode.
 
+from this checkout, use a **disposable job folder** for a configured preview:
+
+```powershell
+Test-DataAgent -Config ./settings.json
+Test-DataAgent -Config ./settings.json -Target qa
+```
+
+the path or hashtable selects the real source, formatter and output name. logs and files are written as usual, including overwrites. no cleanup, sent filtering, receipts or configured destinations. this is not a sandbox: use a read-only source and review custom scripts first.
+
+`-Target` actually sends. it looks up one destination in the job folder's separate `test-targets.json`, for example `{"qa":{"adapter":"./capture.ps1","args":{}}}`. a missing name fails before the source runs. only put approved test routes there. leave live delivery secrets out of the test environment.
+
 from a checkout, add the repo and `testing` directory to PSModulePath. install the helper versions listed in `.github/workflows/test.yml`, then run:
 
 ```powershell
