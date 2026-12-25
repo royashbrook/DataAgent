@@ -53,7 +53,7 @@ $cfg = StoreConfig 'store-fail'
 Refuses { Run 'store-fail' $cfg } 'send refused'
 Assert (@(Records 'store-fail')[0].status -eq 'failed' -and @(Records 'store-fail')[0].error -match 'send refused') 'store: nothing sent is marked failed, with the error'
 Remove-Item "$root/store-fail/fail.flag"; '' | Set-Content "$root/store-fail/die.flag"
-Refuses { Run 'store-fail' $cfg } 'store is down'
+Refuses { Run 'store-fail' $cfg } 'the file was sent, but its record 001 may still say sending: store is down'
 Assert ((@(Records 'store-fail').status -join ' ') -eq 'failed sending' -and (Sent 'store-fail') -match 'three') 'store: failed rows went again, and a file that went out unmarked is left on sending'
 Remove-Item "$root/store-fail/die.flag"; '' | Set-Content "$root/store-fail/store-up.flag"
 $once = Sent 'store-fail'
@@ -133,14 +133,14 @@ Assert ((Test-Path "$root/store-format/output.csv") -and !(Records 'store-format
 $global:calls = [Collections.Generic.List[object]]::new()
 $global:documents = @()
 function global:Invoke-RestMethod {
-    param($Method, $Uri, $Headers, $Body)
-    $global:calls.Add(@{ kind = 'token'; Uri = "$Uri"; Headers = $Headers; Body = $Body })
+    param($Method, $Uri, $Headers, $Body, $ConnectionTimeoutSeconds, $OperationTimeoutSeconds)
+    $global:calls.Add(@{ kind = 'token'; limits = "$ConnectionTimeoutSeconds $OperationTimeoutSeconds"; Uri = "$Uri"; Headers = $Headers; Body = $Body })
     if ("$Uri" -like 'https://github.invalid/*') { return @{ value = 'github-token' } }
     @{ access_token = "token for $($Body.scope)" }
 }
 function global:Invoke-WebRequest {
-    param($Method, $Uri, $Headers, $Body, $ContentType, $InFile, $MaximumRetryCount, $RetryIntervalSec)
-    $global:calls.Add(@{ kind = if ($InFile) { 'blob' } else { 'cosmos' }; Method = $Method; Uri = "$Uri"; Headers = $Headers.Clone(); Body = $Body })
+    param($Method, $Uri, $Headers, $Body, $ContentType, $InFile, $MaximumRetryCount, $RetryIntervalSec, $ConnectionTimeoutSeconds, $OperationTimeoutSeconds)
+    $global:calls.Add(@{ limits = "$ConnectionTimeoutSeconds $OperationTimeoutSeconds"; kind = if ($InFile) { 'blob' } else { 'cosmos' }; Method = $Method; Uri = "$Uri"; Headers = $Headers.Clone(); Body = $Body })
     # answers a query the way the container would: by status and by date, one document to a page
     $found = @(if ($Headers['x-ms-documentdb-isquery']) {
         $asked = $Body | ConvertFrom-Json -DateKind String
@@ -170,6 +170,14 @@ try {
     $trade = @($global:calls | Where-Object { $_.kind -eq 'token' -and $_.Uri -like '*login.microsoftonline.com/tenant/*' })[0]
     Assert ($trade.Body.client_assertion -eq 'github-token' -and $global:calls[0].Uri -eq 'https://github.invalid/token?v=1&audience=api://AzureADTokenExchange') 'store cosmos: the github token is what is traded'
 
+    Assert (!($global:calls.limits -ne '60 60')) 'store cosmos: every call has a limit'
+    foreach ($case in @('0', '60'), @(' ', '60'), @('0.1', '60'), @(0, '60'), @(-1, '60'), @('7', '7')) {
+        $cfg.sent.args.Timeout = $case[0]; $global:calls.Clear(); $global:documents = @()
+        $null = Run 'store-cosmos' $cfg
+        Assert ($global:calls.Count -and !($global:calls.limits -ne "$($case[1]) $($case[1])")) "store cosmos: Timeout '$($case[0])' waits $($case[1])"
+    }
+    $cfg.sent.args.Remove('Timeout')
+
     # past Days: a send after an open record is still seen, so what went does not go again
     function Written { @($global:calls | Where-Object { $_.kind -eq 'cosmos' -and !$_.Headers['x-ms-documentdb-isquery'] } | ForEach-Object { $_.Body | ConvertFrom-Json }) }
     $global:documents = @((Document 'open' 'failed' 40 '1,1', '1,2'), (Document 'later' 'sent' 30 '1,1'))
@@ -191,6 +199,6 @@ try {
         Assert (!$global:calls.Count) 'store cosmos: no Days, no call and no send'
     }
 } finally {
-    Remove-Item function:global:Invoke-RestMethod, function:global:Invoke-WebRequest, variable:global:calls, variable:global:documents
+    Remove-Item function:Invoke-RestMethod, function:Invoke-WebRequest, variable:global:calls, variable:global:documents
     Remove-Item Env:ACTIONS_ID_TOKEN_REQUEST_URL, Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN, Env:GITHUB_RUN_ID
 }

@@ -98,6 +98,6 @@ $null = Run 'http' $cfg
 Assert ($global:httpPosts.Count -eq 2 -and !$global:httpPosts[-1].Headers.ContainsKey('filename')) 'no nameheader, no file name header'
 $global:httpRefuse = $true
 Refuses { Run 'http' $cfg } '400'
-Remove-Item function:global:Invoke-RestMethod
+Remove-Item function:Invoke-RestMethod
 Remove-Variable httpPosts, httpRefuse -Scope Global
 Remove-Item Env:DATAAGENT_TEST_KEY

@@ -32,7 +32,7 @@ try {
     Assert ($first.Headers['Authorization'] -eq $expected -and $date -ceq $date.ToLower()) 'cosmos: master key signature over verb, resource, link and the lowercase date'
     $cfg.src.args.Endpoint = 'https://refusing.documents.invalid'
     Refuses { Run 'cosmos' $cfg } 'Unauthorized'
-} finally { Remove-Item function:global:Invoke-WebRequest, variable:global:cosmosCalls }
+} finally { Remove-Item function:Invoke-WebRequest, variable:global:cosmosCalls }
 
 # The query file, the day window, freshness, and the shaping a cosmos query cannot do itself, over a stub that
 # answers the freshness query with a marker and anything else with three records in no useful order.
@@ -71,5 +71,5 @@ try {
     Refuses { Run 'cosmos-shape' $cfg } 'over 24'
     $global:cosmosMarker = $null
     Refuses { Run 'cosmos-shape' $cfg } 'returned nothing'
-} finally { Remove-Item Env:AS_OF -ErrorAction Ignore; Remove-Item function:global:Invoke-WebRequest, variable:global:cosmosBodies, variable:global:cosmosMarker }
+} finally { Remove-Item Env:AS_OF -ErrorAction Ignore; Remove-Item function:Invoke-WebRequest, variable:global:cosmosBodies, variable:global:cosmosMarker }
 Remove-Item variable:global:cosmosKey

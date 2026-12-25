@@ -2,13 +2,17 @@
 param([string] $Phase, $Record, [hashtable] $Options)
 # what was sent, one cosmos document per run and the file itself in blob storage. no key: the job's github
 # token is traded for an entra one, so who may write is the federated credential's subject
+# powershell waits forever by default, and a store that hangs would hold the file
+# cast before the test: a '0' from an env: value is a true string, and 0 means forever
+$limit = [int]$Options.Timeout; if ($limit -lt 1) { $limit = 60 }
+$wait = @{ ConnectionTimeoutSeconds = $limit; OperationTimeoutSeconds = $limit }
 function Get-Token([string] $Scope) {
     $ask = @{ Uri = "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange"; Headers = @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } }
     $body = @{
-        client_id = $Options.ClientId; scope = $Scope; grant_type = 'client_credentials'; client_assertion = (Invoke-RestMethod @ask).value
+        client_id = $Options.ClientId; scope = $Scope; grant_type = 'client_credentials'; client_assertion = (Invoke-RestMethod @ask @wait).value
         client_assertion_type = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
     }
-    (Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$($Options.TenantId)/oauth2/v2.0/token" -Body $body).access_token
+    (Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$($Options.TenantId)/oauth2/v2.0/token" -Body $body @wait).access_token
 }
 $endpoint = $Options.Endpoint.TrimEnd('/')
 function Send-Cosmos([string] $Body, [string] $ContentType, [hashtable] $Extra) {
@@ -17,7 +21,7 @@ function Send-Cosmos([string] $Body, [string] $ContentType, [hashtable] $Extra) 
         'x-ms-date' = [DateTime]::UtcNow.ToString('R'); 'x-ms-version' = '2018-12-31'
         'x-ms-documentdb-partitionkey' = ConvertTo-Json @($Options.Feed) -Compress
     } + $Extra
-    Invoke-WebRequest -Method Post -Uri "$endpoint/dbs/$($Options.Database)/colls/$($Options.Container)/docs" -Headers $headers -Body $Body -ContentType $ContentType -MaximumRetryCount 3 -RetryIntervalSec 5
+    Invoke-WebRequest -Method Post -Uri "$endpoint/dbs/$($Options.Database)/colls/$($Options.Container)/docs" -Headers $headers -Body $Body -ContentType $ContentType -MaximumRetryCount 3 -RetryIntervalSec 5 @wait
 }
 
 # without it nothing that went would be read back, and every row would go again
@@ -53,7 +57,7 @@ if ($Phase -eq 'sending') {
     $bearer = Get-Token 'https://storage.azure.com/.default'
     $Record.blobs = @(foreach ($file in $Record.files) {
         $blob = "$($Options.Feed)/$($Record.id)/$([Uri]::EscapeDataString((Split-Path $file -Leaf)))"
-        $null = Invoke-WebRequest -Method Put -Uri "$($Options.Blob.TrimEnd('/'))/$blob" -InFile $file -ContentType 'application/octet-stream' -MaximumRetryCount 3 -RetryIntervalSec 5 -Headers @{
+        $null = Invoke-WebRequest -Method Put -Uri "$($Options.Blob.TrimEnd('/'))/$blob" -InFile $file -ContentType 'application/octet-stream' -MaximumRetryCount 3 -RetryIntervalSec 5 @wait -Headers @{
             Authorization = "Bearer $bearer"; 'x-ms-version' = '2021-08-06'; 'x-ms-blob-type' = 'BlockBlob'
         }
         $blob
