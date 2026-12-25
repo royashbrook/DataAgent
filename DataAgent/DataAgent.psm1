@@ -62,6 +62,12 @@ function Invoke-DataAgent {
             }
             # sent.adapter keeps the list in a store instead of receipt files
             $store = if ($Config.sent.adapter -like '*.ps1') { $Config.sent.adapter } elseif ($Config.sent.adapter) { "$PSScriptRoot/sent/$($Config.sent.adapter).ps1" }
+            if ($store) {
+                # either name would replace what the next run compares, and those rows would go again
+                foreach ($name in $Config.sent.fields.Keys) { if ($name -in 'key', 'hash') { throw "sent.fields cannot use the name '$name'." } }
+                # a file that went unrecorded goes again next run, so that is only for a run that never skips
+                if ($Config.sent.required -eq $false -and $Config.sent.filter -ne $false) { throw 'sent.required false needs sent.filter false.' }
+            }
             $went = [Collections.Generic.HashSet[string]]::new()
             $held = [Collections.Generic.HashSet[string]]::new()
             $hashes = [Collections.Generic.Dictionary[string, string]]::new()

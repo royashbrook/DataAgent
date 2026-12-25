@@ -88,6 +88,13 @@ $cfg = StoreConfig 'store-throw'
 Refuses { Run 'store-throw' $cfg } 'send refused'
 Assert (@(Records 'store-throw')[0].status -eq 'sending') 'store: any other failed send stays on sending'
 
+# settings that would send twice are refused before the source runs
+$cfg = StoreConfig 'store-refused'
+foreach ($name in 'key', 'Hash') { $cfg.sent.fields = @{ $name = 'Line' }; Refuses { Run 'store-refused' $cfg } "cannot use the name '$name'" }
+$cfg.sent.Remove('fields'); $cfg.sent.required = $false
+Refuses { Run 'store-refused' $cfg } 'needs sent.filter false'
+Assert (!(Test-Path "$root/store-refused/sends.txt")) 'store: refused settings send nothing'
+
 # an unreachable store stops the file, unless the list is only being filled
 $cfg = StoreConfig 'store-down'
 Remove-Item "$root/store-down/store-up.flag"
@@ -102,7 +109,7 @@ Assert ((Test-Path "$root/store-format/output.csv") -and !(Records 'store-format
 
 # the built-in: tokens, the copy before the record, one document that is written twice, and paged reads
 $global:calls = [Collections.Generic.List[object]]::new()
-$global:pages = @()
+$global:documents = @()
 function global:Invoke-RestMethod {
     param($Method, $Uri, $Headers, $Body)
     $global:calls.Add(@{ kind = 'token'; Uri = "$Uri"; Headers = $Headers; Body = $Body })
@@ -112,27 +119,56 @@ function global:Invoke-RestMethod {
 function global:Invoke-WebRequest {
     param($Method, $Uri, $Headers, $Body, $ContentType, $InFile, $MaximumRetryCount, $RetryIntervalSec)
     $global:calls.Add(@{ kind = if ($InFile) { 'blob' } else { 'cosmos' }; Method = $Method; Uri = "$Uri"; Headers = $Headers.Clone(); Body = $Body })
-    $page = if ($Headers['x-ms-continuation']) { 1 } else { 0 }
-    [pscustomobject]@{ Content = (@{ Documents = @($global:pages)[$page] } | ConvertTo-Json -Depth 6 -Compress); Headers = @{ 'x-ms-continuation' = if ($global:pages.Count -gt $page + 1) { 'next' } } }
+    # answers a query the way the container would: by status and by date, one document to a page
+    $found = @(if ($Headers['x-ms-documentdb-isquery']) {
+        $asked = $Body | ConvertFrom-Json -DateKind String
+        $since = "$(($asked.parameters | Where-Object name -eq '@since').value)"
+        $global:documents | Where-Object { $asked.query -match "`"$($_.status)`"" -and [string]::CompareOrdinal($_.at, $since) -ge 0 }
+    })
+    $page = [int]"0$($Headers['x-ms-continuation'])"
+    [pscustomobject]@{ Content = (@{ Documents = @($found | Select-Object -Skip $page -First 1) } | ConvertTo-Json -Depth 6 -Compress); Headers = @{ 'x-ms-continuation' = if ($found.Count -gt $page + 1) { "$($page + 1)" } } }
 }
+function Ago([int] $Days) { [DateTime]::UtcNow.AddDays(-$Days).ToString('o') }
+function Document($Id, $Status, $Days, [string[]] $Keys) { @{ id = $Id; feed = 'demo'; status = $Status; at = Ago $Days; rows = @($Keys | ForEach-Object { @{ key = $_; hash = 'x' } }) } }
 try {
     $env:ACTIONS_ID_TOKEN_REQUEST_URL = 'https://github.invalid/token?v=1'; $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN = 'ask'; $env:GITHUB_RUN_ID = '77'
-    $global:pages = @(@(@{ status = 'sent'; rows = @(@{ key = '1,1'; hash = 'x' }) }), @(@{ status = 'sent'; rows = @(@{ key = '1,2'; hash = 'x' }) }))
+    $global:documents = @((Document 'a' 'sent' 3 '1,1'), (Document 'b' 'sent' 2 '1,2'), (Document 'old' 'sent' 40 '2,1'))
     $cfg = StoreConfig 'store-cosmos'
     $cfg.sent.adapter = 'cosmos'
     $cfg.sent.args = @{ TenantId = 'tenant'; ClientId = 'client'; Endpoint = 'https://synthetic.documents.invalid/'; Database = 'feeds'; Container = 'sent'; Blob = 'https://synthetic.blob.invalid/sent'; Feed = 'demo'; Days = 14 }
     $null = Run 'store-cosmos' $cfg
     $cosmos = @($global:calls | Where-Object kind -eq cosmos); $blob = @($global:calls | Where-Object kind -eq blob)
-    $first = $cosmos[2].Body | ConvertFrom-Json; $last = $cosmos[3].Body | ConvertFrom-Json
-    Assert ($cosmos.Count -eq 4 -and $cosmos[1].Headers['x-ms-continuation'] -eq 'next' -and ($first.rows.key -join ' ') -eq '2,1') 'store cosmos: both pages of the list are read, only the row on neither goes'
-    Assert ($first.status -eq 'sending' -and $last.status -eq 'sent' -and $first.id -eq $last.id -and $last.run -eq '77' -and $cosmos[3].Headers['x-ms-documentdb-is-upsert'] -eq 'True') 'store cosmos: one document, sending and then sent'
+    $first = $cosmos[-2].Body | ConvertFrom-Json; $last = $cosmos[-1].Body | ConvertFrom-Json
+    Assert ($cosmos.Count -eq 5 -and $cosmos[2].Headers['x-ms-continuation'] -eq '1' -and ($first.rows.key -join ' ') -eq '2,1') 'store cosmos: every page inside Days is read, only the row on none of them goes'
+    Assert ($first.status -eq 'sending' -and $last.status -eq 'sent' -and $first.id -eq $last.id -and $last.run -eq '77' -and $cosmos[-1].Headers['x-ms-documentdb-is-upsert'] -eq 'True') 'store cosmos: one document, sending and then sent'
     Assert ($cosmos[0].Uri -eq 'https://synthetic.documents.invalid/dbs/feeds/colls/sent/docs' -and $cosmos[0].Headers['x-ms-documentdb-partitionkey'] -eq '["demo"]') 'store cosmos: one container, the feed is the partition'
     Assert ([Uri]::UnescapeDataString($cosmos[0].Headers.Authorization) -eq 'type=aad&ver=1.0&sig=token for https://synthetic.documents.invalid/.default') 'store cosmos: an entra token, no account key'
     Assert ($blob.Count -eq 1 -and $blob[0].Uri -eq "https://synthetic.blob.invalid/sent/$($last.blobs[0])" -and $blob[0].Headers.Authorization -eq 'Bearer token for https://storage.azure.com/.default') 'store cosmos: the file is copied where the record says'
-    Assert ($global:calls.IndexOf($blob[0]) -lt $global:calls.IndexOf($cosmos[2])) 'store cosmos: the copy is there before the record names it'
+    Assert ($global:calls.IndexOf($blob[0]) -lt $global:calls.IndexOf($cosmos[-2])) 'store cosmos: the copy is there before the record names it'
     $trade = @($global:calls | Where-Object { $_.kind -eq 'token' -and $_.Uri -like '*login.microsoftonline.com/tenant/*' })[0]
     Assert ($trade.Body.client_assertion -eq 'github-token' -and $global:calls[0].Uri -eq 'https://github.invalid/token?v=1&audience=api://AzureADTokenExchange') 'store cosmos: the github token is what is traded'
+
+    # past Days: a send after an open record is still seen, so what went does not go again
+    function Written { @($global:calls | Where-Object { $_.kind -eq 'cosmos' -and !$_.Headers['x-ms-documentdb-isquery'] } | ForEach-Object { $_.Body | ConvertFrom-Json }) }
+    $global:documents = @((Document 'open' 'failed' 40 '1,1', '1,2'), (Document 'later' 'sent' 30 '1,1'))
+    $global:calls.Clear()
+    'Id,Line,Text', '1,1,one', '1,2,two' | Set-Content "$root/store-cosmos/in.csv"
+    $null = Run 'store-cosmos' $cfg
+    Assert (((Written)[-1].rows.key -join ' ') -eq '1,2' -and !(@(Written).id -contains 'open')) 'store cosmos: partly settled and past Days, only the key that never went goes'
+    $global:documents = @((Document 'open' 'sending' 40 '1,1', '1,2'), (Document 'later' 'sent' 30 '1,1'))
+    $global:calls.Clear()
+    Refuses { Run 'store-cosmos' $cfg } 'may or may not have been sent: 1,2$'
+    Assert (!(Written)) 'store cosmos: the same for a run that died, the one still unknown is held'
+    $global:documents = @((Document 'open' 'sending' 40 '1,1', '1,2'), (Document 'later' 'sent' 30 '1,1', '1,2'))
+    $global:calls.Clear()
+    $log = Run 'store-cosmos' $cfg
+    Assert ((@(Written).status -join ' ') -eq 'settled' -and @(Written)[0].id -eq 'open' -and ($log -match 'No data available')) 'store cosmos: all gone since, the open record is closed under its own id'
+    foreach ($days in $null, 0, -1) {
+        $cfg.sent.args.Days = $days; $global:calls.Clear()
+        Refuses { Run 'store-cosmos' $cfg } 'needs Days'
+        Assert (!$global:calls.Count) 'store cosmos: no Days, no call and no send'
+    }
 } finally {
-    Remove-Item function:global:Invoke-RestMethod, function:global:Invoke-WebRequest, variable:global:calls, variable:global:pages
+    Remove-Item function:global:Invoke-RestMethod, function:global:Invoke-WebRequest, variable:global:calls, variable:global:documents
     Remove-Item Env:ACTIONS_ID_TOKEN_REQUEST_URL, Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN, Env:GITHUB_RUN_ID
 }

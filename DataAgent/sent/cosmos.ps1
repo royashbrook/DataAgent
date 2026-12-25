@@ -20,11 +20,12 @@ function Send-Cosmos([string] $Body, [string] $ContentType, [hashtable] $Extra) 
     Invoke-WebRequest -Method Post -Uri "$endpoint/dbs/$($Options.Database)/colls/$($Options.Container)/docs" -Headers $headers -Body $Body -ContentType $ContentType -MaximumRetryCount 3 -RetryIntervalSec 5
 }
 
-if ($Phase -eq 'read') {
+# without it nothing that went would be read back, and every row would go again
+if ([int]$Options.Days -lt 1) { throw 'sent/cosmos needs Days, a whole number of at least 1.' }
+function Read-Records([string] $Where, [string] $Since) {
     $query = @{
-        # what went inside the days, and anything still open however old it is
-        query = 'select * from c where c.feed = @feed and (c.status in ("sending", "failed") or (c.status = "sent" and c.at >= @since)) order by c.at'
-        parameters = @(@{ name = '@feed'; value = $Options.Feed }, @{ name = '@since'; value = [DateTime]::UtcNow.AddDays(-[int]$Options.Days).ToString('o') })
+        query = "select * from c where c.feed = @feed and c.at >= @since and $Where"
+        parameters = @(@{ name = '@feed'; value = $Options.Feed }, @{ name = '@since'; value = $Since })
     } | ConvertTo-Json -Depth 5 -Compress
     $page = @{ 'x-ms-documentdb-isquery' = 'true' }
     do {
@@ -32,6 +33,13 @@ if ($Phase -eq 'read') {
         ($response.Content | ConvertFrom-Json -DateKind String).Documents
         $page['x-ms-continuation'] = "$($response.Headers['x-ms-continuation'])"
     } while ($page['x-ms-continuation'])
+}
+
+if ($Phase -eq 'read') {
+    # an open record needs every send after it, however old, or keys that went since would look unsent again
+    $open = @(Read-Records 'c.status in ("sending", "failed")' '')
+    $since = @($open.at; [DateTime]::UtcNow.AddDays(-[int]$Options.Days).ToString('o')) | Where-Object { $_ } | Sort-Object | Select-Object -First 1
+    @($open; Read-Records 'c.status = "sent"' $since) | Where-Object { $_ } | Sort-Object at
     return
 }
 
