@@ -173,7 +173,11 @@ function Invoke-DataAgent {
                     throw $failure
                 }
             }
-            if ($record) { & $store -Phase sent -Record $record -Options $sent.args; l "Sent record: $($record.id)" }
+            if ($record) {
+                # the file is gone by now, so the error has to say that or somebody sends it again
+                try { & $store -Phase sent -Record $record -Options $sent.args } catch { throw "the file was sent, but its record $($record.id) may still say sending: $_" }
+                l "Sent record: $($record.id)"
+            }
             if ($unmarked) { throw "the file was sent, but not recorded: $unmarked" }
             if ($store) { $owed.ExceptWith([string[]]$lines) }
             Assert-Settled
