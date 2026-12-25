@@ -4,7 +4,7 @@ $ModulePath = (Resolve-Path $ModulePath).Path
 $brief = Get-Content "$ModulePath/CAPABILITIES.md" -Raw
 $documented = @{}
 foreach ($line in $brief -split '\r?\n') {
-    if ($line -notmatch '^\| `(src|fmt|dst)/([^`]+)` \| (.+) \| (.+) \|$') { continue }
+    if ($line -notmatch '^\| `(src|fmt|dst|sent)/([^`]+)` \| (.+) \| (.+) \|$') { continue }
     $name = "$($Matches[1])/$($Matches[2])"
     if ($documented.ContainsKey($name)) { throw "duplicate adapter: $name" }
     $documented[$name] = @{
@@ -12,7 +12,7 @@ foreach ($line in $brief -split '\r?\n') {
         helpers = @([regex]::Matches($Matches[4], '`([^`]+)`') | ForEach-Object { $_.Groups[1].Value })
     }
 }
-$files = @(Get-ChildItem "$ModulePath/src/*.ps1", "$ModulePath/fmt/*.ps1", "$ModulePath/dst/*.ps1")
+$files = @(Get-ChildItem "$ModulePath/src/*.ps1", "$ModulePath/fmt/*.ps1", "$ModulePath/dst/*.ps1", "$ModulePath/sent/*.ps1")
 $names = @($files | ForEach-Object { "$($_.Directory.Name)/$($_.BaseName)" })
 if (Compare-Object @($documented.Keys | Sort-Object) @($names | Sort-Object)) { throw 'adapter inventory differs from brief' }
 foreach ($file in $files) {

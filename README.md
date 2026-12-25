@@ -3,13 +3,13 @@
 the repeated part of a feed job: get data, format it, send it. use the tools you already use.
 
 ```powershell
-Install-Module DataAgent -RequiredVersion 0.12.1 -Scope CurrentUser
+Install-Module DataAgent -RequiredVersion 0.13.0 -Scope CurrentUser
 ```
 
 ## the job
 
 ```powershell
-Import-Module DataAgent -RequiredVersion 0.12.1
+Import-Module DataAgent -RequiredVersion 0.13.0
 Invoke-DataAgent "$PSScriptRoot/settings.json"
 ```
 
