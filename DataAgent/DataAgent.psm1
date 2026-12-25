@@ -73,12 +73,13 @@ function Invoke-DataAgent {
             $hashes = [Collections.Generic.Dictionary[string, string]]::new()
             $owed = [Collections.Generic.HashSet[string]]::new()
             if ($store -and $Config.sent.filter -ne $false) {
-                # oldest first. sending: that run stopped before it knew, so its keys are held. failed: its keys never
-                # went, so they are owed. both last, in this run's data or not, until a later record says they went
+                # oldest first. sending: that run stopped before it knew, so its keys are held. failed: its keys did not
+                # go, so they are owed, even when an older record had sent them (a resend). a failed one never frees a
+                # held key. both last, in this run's data or not, until a later record says they went
                 $open = @(foreach ($past in & $store -Phase read -Options $Config.sent.args) {
                     foreach ($row in $past.rows) {
                         if ($past.status -eq 'sent') { $null = $went.Add($row.key); $null = $held.Remove($row.key); $null = $owed.Remove($row.key); $hashes[$row.key] = $row.hash }
-                        elseif ($past.status -eq 'failed') { $null = $owed.Add($row.key) }
+                        elseif ($past.status -eq 'failed') { $null = $owed.Add($row.key); $null = $went.Remove($row.key) }
                         else { $null = $held.Add($row.key) }
                     }
                     if ($past.status -ne 'sent') { $past }
@@ -91,7 +92,7 @@ function Invoke-DataAgent {
             # a run that sends fails at its end while anything is still open, after the rest has gone
             function Assert-Settled {
                 if (!$adapters.dst.Count) { return }
-                $still = @(if ($held.Count) { "may or may not have been sent: $($held -join ' ')" }; if ($owed.Count) { "failed and never sent: $($owed -join ' ')" })
+                $still = @(if ($held.Count) { "may or may not have been sent: $($held -join ' ')" }; if ($owed.Count) { "failed and not sent since: $($owed -join ' ')" })
                 if ($still) { throw "open records from earlier runs. $($still -join '. ')" }
             }
             l 'Get Data'

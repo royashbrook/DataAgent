@@ -75,7 +75,7 @@ $cfg = StoreConfig 'store-owed'
 Refuses { Run 'store-owed' $cfg } 'send refused'
 Remove-Item "$root/store-owed/fail.flag"
 'Id,Line,Text', '1,1,one', '9,1,new' | Set-Content "$root/store-owed/in.csv"
-Refuses { Run 'store-owed' $cfg } 'failed and never sent: 1,2 2,1$'
+Refuses { Run 'store-owed' $cfg } 'failed and not sent since: 1,2 2,1$'
 Assert ((@(Records 'store-owed')[-1].rows.key -join ' ') -eq '1,1 9,1') 'store: a failed row goes when the source has it, the others stay owed'
 $c = @{} + $cfg; $c.Remove('dst')
 $null = Run 'store-owed' $c
@@ -87,6 +87,28 @@ $cfg = StoreConfig 'store-throw'
 '' | Set-Content "$root/store-throw/fail.flag"
 Refuses { Run 'store-throw' $cfg } 'send refused'
 Assert (@(Records 'store-throw')[0].status -eq 'sending') 'store: any other failed send stays on sending'
+
+# sent, then a resend that failed: the resend goes next run, once. after a run that died it stays held
+foreach ($last in 'failed', 'sending') {
+    $name = "store-resend-$last"
+    $cfg = StoreConfig $name
+    $null = Run $name $cfg
+    if ($last -eq 'sending') {
+        $died = Get-Content "$root/$name/record-000.json" -Raw | ConvertFrom-Json; $died.id = '001'; $died.status = 'sending'
+        $died | ConvertTo-Json -Depth 6 | Set-Content "$root/$name/record-001.json"
+    }
+    $cfg.sent.filter = $false; '' | Set-Content "$root/$name/fail.flag"; '' | Set-Content "$root/$name/nothing.flag"
+    Refuses { Run $name $cfg } 'send refused'
+    $cfg.sent.filter = $true; Remove-Item "$root/$name/fail.flag"
+    if ($last -eq 'failed') {
+        $null = Run $name $cfg
+        $log = Run $name $cfg
+        Assert (([regex]::Matches((Sent $name), 'three')).Count -eq 2 -and ($log -match 'No data available') -and (@(Records $name).status -join ' ') -eq 'sent settled sent') 'store: a failed resend goes next run, once, and is closed after'
+    } else {
+        Refuses { Run $name $cfg } 'may or may not have been sent: 1,1 1,2 2,1'
+        Assert (([regex]::Matches((Sent $name), 'three')).Count -eq 1) 'store: a failed resend never frees a key that may have gone'
+    }
+}
 
 # settings that would send twice are refused before the source runs
 $cfg = StoreConfig 'store-refused'
