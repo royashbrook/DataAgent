@@ -65,17 +65,29 @@ function Invoke-DataAgent {
             $went = [Collections.Generic.HashSet[string]]::new()
             $held = [Collections.Generic.HashSet[string]]::new()
             $hashes = [Collections.Generic.Dictionary[string, string]]::new()
+            $owed = [Collections.Generic.HashSet[string]]::new()
             if ($store -and $Config.sent.filter -ne $false) {
-                # oldest first. a record left on sending is a run that stopped before it knew: its keys are held,
-                # in this run's data or not, until a person settles it or a later record says they went
-                foreach ($past in & $store -Phase read -Options $Config.sent.args) {
+                # oldest first. sending: that run stopped before it knew, so its keys are held. failed: its keys never
+                # went, so they are owed. both last, in this run's data or not, until a later record says they went
+                $open = @(foreach ($past in & $store -Phase read -Options $Config.sent.args) {
                     foreach ($row in $past.rows) {
-                        if ($past.status -eq 'sent') { $null = $went.Add($row.key); $null = $held.Remove($row.key); $hashes[$row.key] = $row.hash }
+                        if ($past.status -eq 'sent') { $null = $went.Add($row.key); $null = $held.Remove($row.key); $null = $owed.Remove($row.key); $hashes[$row.key] = $row.hash }
+                        elseif ($past.status -eq 'failed') { $null = $owed.Add($row.key) }
                         else { $null = $held.Add($row.key) }
                     }
+                    if ($past.status -ne 'sent') { $past }
+                })
+                # an open record whose keys have all gone since is closed, or it would come back once those are too old to read
+                foreach ($past in $open) {
+                    if ($adapters.dst.Count -and !@($past.rows | Where-Object { $held.Contains($_.key) -or $owed.Contains($_.key) }).Count) { & $store -Phase settled -Record $past -Options $Config.sent.args }
                 }
             }
-            $settle = if ($held.Count) { "held, an earlier run may or may not have sent these, settle its record: $($held -join ' ')" }
+            # a run that sends fails at its end while anything is still open, after the rest has gone
+            function Assert-Settled {
+                if (!$adapters.dst.Count) { return }
+                $still = @(if ($held.Count) { "may or may not have been sent: $($held -join ' ')" }; if ($owed.Count) { "failed and never sent: $($owed -join ' ')" })
+                if ($still) { throw "open records from earlier runs. $($still -join '. ')" }
+            }
             l 'Get Data'
             $data = @(& ($adapters.src[0]) -Data @() -Options $Config.src.args | Where-Object { $null -ne $_ })
             if ($data.Count -and $Config.sent) {
@@ -123,7 +135,7 @@ function Invoke-DataAgent {
                 if ($sent.drop) { $data = @($data | Select-Object @($columns | Where-Object { $_ -notin @($sent.drop) })) }
                 $data = @(foreach ($i in $new) { $data[$i] }); $lines = @(foreach ($i in $new) { $lines[$i] })
             }
-            if (!$data.Count) { l 'No data available'; if ($settle) { throw $settle }; return }
+            if (!$data.Count) { l 'No data available'; Assert-Settled; return }
             l 'Data Found. Formatting File.'
             $options = if ($Config.fmt.args) { @{} + $Config.fmt.args } else { @{} }
             if ($Config.file_format) { $options.Path = $Config.file_format -f (Get-Date) }
@@ -156,7 +168,8 @@ function Invoke-DataAgent {
             }
             if ($record) { & $store -Phase sent -Record $record -Options $sent.args; l "Sent record: $($record.id)" }
             if ($unmarked) { throw "the file was sent, but not recorded: $unmarked" }
-            if ($settle) { throw $settle }
+            if ($store) { $owed.ExceptWith([string[]]$lines) }
+            Assert-Settled
             # only after every destination returned; a format-only run sent nothing, so it marks nothing
             if ($Config.sent -and !$store -and $adapters.dst.Count) {
                 $null = New-Item -ItemType Directory -Force -Path $receipts

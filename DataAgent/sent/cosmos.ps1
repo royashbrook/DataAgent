@@ -22,8 +22,8 @@ function Send-Cosmos([string] $Body, [string] $ContentType, [hashtable] $Extra) 
 
 if ($Phase -eq 'read') {
     $query = @{
-        # what went inside the days, and anything still on sending however old it is
-        query = 'select c.status, c.rows from c where c.feed = @feed and (c.status = "sending" or (c.status = "sent" and c.at >= @since)) order by c.at'
+        # what went inside the days, and anything still open however old it is
+        query = 'select * from c where c.feed = @feed and (c.status in ("sending", "failed") or (c.status = "sent" and c.at >= @since)) order by c.at'
         parameters = @(@{ name = '@feed'; value = $Options.Feed }, @{ name = '@since'; value = [DateTime]::UtcNow.AddDays(-[int]$Options.Days).ToString('o') })
     } | ConvertTo-Json -Depth 5 -Compress
     $page = @{ 'x-ms-documentdb-isquery' = 'true' }

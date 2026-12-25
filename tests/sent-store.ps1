@@ -4,7 +4,7 @@ $dst = 'param($Data,$Options); if (Test-Path fail.flag) { try { throw "send refu
 $store = @'
 param($Phase,$Record,$Options)
 if (!(Test-Path store-up.flag)) { throw "store is down" }
-if ($Phase -eq 'read') { Get-ChildItem record-*.json | ForEach-Object { Get-Content $_ -Raw | ConvertFrom-Json } | Where-Object status -ne failed; return }
+if ($Phase -eq 'read') { Get-ChildItem record-*.json | ForEach-Object { Get-Content $_ -Raw | ConvertFrom-Json } | Where-Object status -ne settled; return }
 if ($Phase -eq 'sending') { $Record.id = "{0:d3}" -f @(Get-ChildItem record-*.json).Count }
 $Record.status = $Phase
 $Record | ConvertTo-Json -Depth 6 | Set-Content "record-$($Record.id).json"
@@ -57,17 +57,32 @@ Refuses { Run 'store-fail' $cfg } 'store is down'
 Assert ((@(Records 'store-fail').status -join ' ') -eq 'failed sending' -and (Sent 'store-fail') -match 'three') 'store: failed rows went again, and a file that went out unmarked is left on sending'
 Remove-Item "$root/store-fail/die.flag"; '' | Set-Content "$root/store-fail/store-up.flag"
 $once = Sent 'store-fail'
-Refuses { Run 'store-fail' $cfg } 'settle its record: 1,1 1,2 2,1'
+Refuses { Run 'store-fail' $cfg } 'may or may not have been sent: 1,1 1,2 2,1'
 Assert ((Sent 'store-fail') -eq $once) 'store: held rows alone send nothing, and the run fails'
 'Id,Line,Text', '9,1,new' | Set-Content "$root/store-fail/in.csv"
-Refuses { Run 'store-fail' $cfg } 'settle its record'
+Refuses { Run 'store-fail' $cfg } 'may or may not have been sent'
 Assert ((@(Records 'store-fail')[-1].rows.key -join ' ') -eq '9,1' -and @(Records 'store-fail')[-1].status -eq 'sent') 'store: the rest goes, and a held row still fails the run after it left the data'
 'Id,Line,Text' | Set-Content "$root/store-fail/in.csv"
-Refuses { Run 'store-fail' $cfg } 'settle its record'
+Refuses { Run 'store-fail' $cfg } 'may or may not have been sent'
 'Id,Line,Text', '1,1,one', '1,2,two', '2,1,three' | Set-Content "$root/store-fail/in.csv"
 $cfg.sent.filter = $false; $null = Run 'store-fail' $cfg; $cfg.sent.filter = $true
 $log = Run 'store-fail' $cfg
-Assert ($log -match 'No data available') 'store: a resend that went settles the held rows'
+Assert ($log -match 'No data available' -and (@(Records 'store-fail').status -join ' ') -eq 'settled settled sent sent') 'store: a resend that went closes the open records'
+
+# failed rows the source no longer returns are still owed
+$cfg = StoreConfig 'store-owed'
+'' | Set-Content "$root/store-owed/fail.flag"; '' | Set-Content "$root/store-owed/nothing.flag"
+Refuses { Run 'store-owed' $cfg } 'send refused'
+Remove-Item "$root/store-owed/fail.flag"
+'Id,Line,Text', '1,1,one', '9,1,new' | Set-Content "$root/store-owed/in.csv"
+Refuses { Run 'store-owed' $cfg } 'failed and never sent: 1,2 2,1$'
+Assert ((@(Records 'store-owed')[-1].rows.key -join ' ') -eq '1,1 9,1') 'store: a failed row goes when the source has it, the others stay owed'
+$c = @{} + $cfg; $c.Remove('dst')
+$null = Run 'store-owed' $c
+Assert ((@(Records 'store-owed').status -join ' ') -eq 'failed sent') 'store: a format-only run neither fails on open records nor writes to them'
+$one = Get-Content "$root/store-owed/record-000.json" -Raw | ConvertFrom-Json; $one.status = 'settled'
+$one | ConvertTo-Json -Depth 6 | Set-Content "$root/store-owed/record-000.json"
+Assert ((Run 'store-owed' $cfg) -match 'No data available') 'store: a record a person settled is closed'
 $cfg = StoreConfig 'store-throw'
 '' | Set-Content "$root/store-throw/fail.flag"
 Refuses { Run 'store-throw' $cfg } 'send refused'
