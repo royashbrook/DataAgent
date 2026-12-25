@@ -60,6 +60,22 @@ function Invoke-DataAgent {
                     if ($entry) { if ($entry.adapter -like '*.ps1') { $entry.adapter } else { "$PSScriptRoot/$role/$($entry.adapter).ps1" } }
                 })
             }
+            # sent.adapter keeps the list in a store instead of receipt files
+            $store = if ($Config.sent.adapter -like '*.ps1') { $Config.sent.adapter } elseif ($Config.sent.adapter) { "$PSScriptRoot/sent/$($Config.sent.adapter).ps1" }
+            $went = [Collections.Generic.HashSet[string]]::new()
+            $held = [Collections.Generic.HashSet[string]]::new()
+            $hashes = [Collections.Generic.Dictionary[string, string]]::new()
+            if ($store -and $Config.sent.filter -ne $false) {
+                # oldest first. a record left on sending is a run that stopped before it knew: its keys are held,
+                # in this run's data or not, until a person settles it or a later record says they went
+                foreach ($past in & $store -Phase read -Options $Config.sent.args) {
+                    foreach ($row in $past.rows) {
+                        if ($past.status -eq 'sent') { $null = $went.Add($row.key); $null = $held.Remove($row.key); $hashes[$row.key] = $row.hash }
+                        else { $null = $held.Add($row.key) }
+                    }
+                }
+            }
+            $settle = if ($held.Count) { "held, an earlier run may or may not have sent these, settle its record: $($held -join ' ')" }
             l 'Get Data'
             $data = @(& ($adapters.src[0]) -Data @() -Options $Config.src.args | Where-Object { $null -ne $_ })
             if ($data.Count -and $Config.sent) {
@@ -69,8 +85,8 @@ function Invoke-DataAgent {
                 $fields = if ($sent.key) { @($sent.key) } else { @($columns) }
                 # a missing key column would make every row the same row, and after one send nothing goes again
                 foreach ($field in $fields) { if ($field -notin $columns) { throw "sent.key '$field' is not a column of the source." } }
-                $went = [Collections.Generic.HashSet[string]]::new()
-                foreach ($receipt in Get-ChildItem -LiteralPath $receipts -Filter *.txt -File -ErrorAction Ignore) {
+                $files = if (!$store) { Get-ChildItem -LiteralPath $receipts -Filter *.txt -File -ErrorAction Ignore }
+                foreach ($receipt in $files) {
                     # the name dates a receipt, not its mtime: a fresh checkout stamps every file now
                     if ($sent.keep_days -and [datetime]::ParseExact($receipt.Name.Substring(0, 8), 'yyyyMMdd', $null) -lt (Get-Date).Date.AddDays(-[int]$sent.keep_days)) {
                         Remove-Item -LiteralPath $receipt.FullName; continue
@@ -79,11 +95,35 @@ function Invoke-DataAgent {
                     foreach ($line in Import-Csv -LiteralPath $receipt.FullName -Header $fields | ConvertTo-Csv -NoHeader -UseQuotes AsNeeded) { $null = $went.Add($line) }
                 }
                 $lines = @($data | Select-Object $fields | ConvertTo-Csv -NoHeader -UseQuotes AsNeeded)
-                $new = @(for ($i = 0; $i -lt $data.Count; $i++) { if (!$went.Contains($lines[$i])) { $i } })
+                $new = @(for ($i = 0; $i -lt $data.Count; $i++) { if (!$went.Contains($lines[$i]) -and !$held.Contains($lines[$i])) { $i } })
+                if ($store) {
+                    # one entry per key, however many rows it has. its hash is over those rows in any order, less
+                    # the ignored columns, and as json so rows nested inside a row count too
+                    $kept = @($columns | Where-Object { $_ -notin @($sent.drop) -and $_ -notin @($sent.ignore) })
+                    $texts = [Collections.Generic.Dictionary[string, Collections.Generic.List[string]]]::new()
+                    $entries = @(for ($i = 0; $i -lt $data.Count; $i++) {
+                        if (!$texts.ContainsKey($lines[$i])) {
+                            $texts[$lines[$i]] = [Collections.Generic.List[string]]::new()
+                            $entry = [ordered]@{ key = $lines[$i]; hash = '' }
+                            if ($sent.fields) { foreach ($name in $sent.fields.Keys) { $entry[$name] = $data[$i].($sent.fields[$name]) } }
+                            $entry
+                        }
+                        $texts[$lines[$i]].Add(($data[$i] | Select-Object $kept | ConvertTo-Json -Depth 10 -Compress))
+                    })
+                    foreach ($entry in $entries) {
+                        $text = $texts[$entry.key]; $text.Sort([StringComparer]::Ordinal)
+                        $entry.hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text -join "`n")))
+                    }
+                    $changed = @($entries | Where-Object { $hashes.ContainsKey($_.key) -and $hashes[$_.key] -ne $_.hash })
+                    if ($changed.Count) { l "Changed since sent: $($changed.key -join ' ')" }
+                    $entries = @($entries | Where-Object { !$went.Contains($_.key) -and !$held.Contains($_.key) })
+                }
                 l "Sent before: $($data.Count - $new.Count) of $($data.Count) row(s) skipped"
+                # a column that is only there for the key leaves before the formatter sees it
+                if ($sent.drop) { $data = @($data | Select-Object @($columns | Where-Object { $_ -notin @($sent.drop) })) }
                 $data = @(foreach ($i in $new) { $data[$i] }); $lines = @(foreach ($i in $new) { $lines[$i] })
             }
-            if (!$data.Count) { l 'No data available'; return }
+            if (!$data.Count) { l 'No data available'; if ($settle) { throw $settle }; return }
             l 'Data Found. Formatting File.'
             $options = if ($Config.fmt.args) { @{} + $Config.fmt.args } else { @{} }
             if ($Config.file_format) { $options.Path = $Config.file_format -f (Get-Date) }
@@ -94,9 +134,31 @@ function Invoke-DataAgent {
                 Add-FormatFrame $Config.fmt $data $options
             }
             l 'Use Data'
-            for ($i = 0; $i -lt $adapters.dst.Count; $i++) { & ($adapters.dst[$i]) -Data $file -Options @($Config.dst)[$i].args }
+            $record = $null; $unmarked = $null
+            if ($store -and $adapters.dst.Count) {
+                $record = @{ files = @($file); rows = $entries }
+                try { & $store -Phase sending -Record $record -Options $sent.args }
+                # required false is for a list that is only being filled: trouble with it does not stop the file
+                catch { if ($sent.required -ne $false) { throw }; $unmarked = $_; $record = $null }
+            }
+            for ($i = 0; $i -lt $adapters.dst.Count; $i++) {
+                try { & ($adapters.dst[$i]) -Data $file -Options @($Config.dst)[$i].args }
+                catch {
+                    $failure = $_
+                    # an upload can finish and still throw, so the record stays on sending, unless the first
+                    # destination says it never got as far as sending. the send's error is the one thrown
+                    if ($record -and $i -eq 0 -and $failure.Exception.Data['NothingSent']) {
+                        $record.error = "$failure"
+                        try { & $store -Phase failed -Record $record -Options $sent.args } catch { l "could not mark the record failed: $_" }
+                    }
+                    throw $failure
+                }
+            }
+            if ($record) { & $store -Phase sent -Record $record -Options $sent.args; l "Sent record: $($record.id)" }
+            if ($unmarked) { throw "the file was sent, but not recorded: $unmarked" }
+            if ($settle) { throw $settle }
             # only after every destination returned; a format-only run sent nothing, so it marks nothing
-            if ($Config.sent -and $adapters.dst.Count) {
+            if ($Config.sent -and !$store -and $adapters.dst.Count) {
                 $null = New-Item -ItemType Directory -Force -Path $receipts
                 $receipt = Join-Path $receipts ('{0:yyyyMMddHHmmss}.txt' -f (Get-Date))
                 # append: a run in the same second must not replace the receipt before it. distinct is
