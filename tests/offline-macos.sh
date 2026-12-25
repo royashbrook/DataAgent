@@ -17,4 +17,4 @@ try {
     } else { throw }
 } finally { if ($socket) { $socket.Dispose() } }
 '
-exec sandbox-exec -p "$profile" "$pwsh_path" -NoLogo -NoProfile -File "$test_dir/acceptance.ps1" "$@"
+exec sandbox-exec -p "$profile" "$pwsh_path" -NoLogo -NoProfile -File "$test_dir/acceptance.ps1" -NoNetwork "$@"

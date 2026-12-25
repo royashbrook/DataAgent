@@ -3,7 +3,8 @@ param([string] $Phase, $Record, [hashtable] $Options)
 # what was sent, one cosmos document per run and the file itself in blob storage. no key: the job's github
 # token is traded for an entra one, so who may write is the federated credential's subject
 # powershell waits forever by default, and a store that hangs would hold the file
-$limit = if ($Options.Timeout) { [int]$Options.Timeout } else { 60 }
+# cast before the test: a '0' from an env: value is a true string, and 0 means forever
+$limit = [int]$Options.Timeout; if ($limit -lt 1) { $limit = 60 }
 $wait = @{ ConnectionTimeoutSeconds = $limit; OperationTimeoutSeconds = $limit }
 function Get-Token([string] $Scope) {
     $ask = @{ Uri = "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange"; Headers = @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } }

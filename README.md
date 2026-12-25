@@ -38,7 +38,7 @@ from a checkout, add the repo and `testing` directory to PSModulePath. install t
 ./tests/package.ps1
 ```
 
-acceptance uses real logging, cleanup, email formatting and XLSX helpers; SQL/SFTP/FTP/HTTP boundaries are replaced inside the test process. `bash tests/offline-macos.sh` additionally denies network access at the OS boundary. these are not live-provider tests.
+acceptance uses real logging, cleanup, email formatting and XLSX helpers; SQL/SFTP/FTP/HTTP boundaries are replaced inside the test process. `bash tests/offline-macos.sh` additionally denies network access at the OS boundary, loopback too, so it leaves out the one test that needs a local socket. these are not live-provider tests.
 
 the capability check compares adapter names and direct Options property reads (including CSV's local copy) with the brief. helper-owned splatted options stay the helper's contract; dynamically computed keys or new aliases need a corresponding check. the package check publishes to a temporary local repository, saves the package back and verifies the exact brief. neither check proves provider semantics.
 

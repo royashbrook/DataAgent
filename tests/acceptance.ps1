@@ -1,3 +1,4 @@
+param([switch] $NoNetwork)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $root = [IO.Directory]::CreateTempSubdirectory('dataagent-acceptance-').FullName
@@ -377,6 +378,7 @@ Remove-Item Env:DATAAGENT_TEST_SOURCE, Env:DATAAGENT_TEST_USER
 . "$PSScriptRoot/transfers.ps1"
 . "$PSScriptRoot/sent.ps1"
 . "$PSScriptRoot/sent-store.ps1"
+if ($NoNetwork) { 'SKIP: sent-hang.ps1, it needs a loopback socket' } else { . "$PSScriptRoot/sent-hang.ps1" }
 . "$PSScriptRoot/cosmos.ps1"
 & "$PSScriptRoot/invoice-formats.ps1"
 & "$PSScriptRoot/partner-options.ps1"

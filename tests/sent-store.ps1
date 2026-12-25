@@ -171,6 +171,12 @@ try {
     Assert ($trade.Body.client_assertion -eq 'github-token' -and $global:calls[0].Uri -eq 'https://github.invalid/token?v=1&audience=api://AzureADTokenExchange') 'store cosmos: the github token is what is traded'
 
     Assert (!($global:calls.limits -ne '60 60')) 'store cosmos: every call has a limit'
+    foreach ($case in @('0', '60'), @(' ', '60'), @('0.1', '60'), @(0, '60'), @(-1, '60'), @('7', '7')) {
+        $cfg.sent.args.Timeout = $case[0]; $global:calls.Clear(); $global:documents = @()
+        $null = Run 'store-cosmos' $cfg
+        Assert ($global:calls.Count -and !($global:calls.limits -ne "$($case[1]) $($case[1])")) "store cosmos: Timeout '$($case[0])' waits $($case[1])"
+    }
+    $cfg.sent.args.Remove('Timeout')
 
     # past Days: a send after an open record is still seen, so what went does not go again
     function Written { @($global:calls | Where-Object { $_.kind -eq 'cosmos' -and !$_.Headers['x-ms-documentdb-isquery'] } | ForEach-Object { $_.Body | ConvertFrom-Json }) }
@@ -193,18 +199,6 @@ try {
         Assert (!$global:calls.Count) 'store cosmos: no Days, no call and no send'
     }
 } finally {
-    Remove-Item function:global:Invoke-RestMethod, function:global:Invoke-WebRequest, variable:global:calls, variable:global:documents
+    Remove-Item function:Invoke-RestMethod, function:Invoke-WebRequest, variable:global:calls, variable:global:documents
     Remove-Item Env:ACTIONS_ID_TOKEN_REQUEST_URL, Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN, Env:GITHUB_RUN_ID
 }
-
-# a service that takes the connection and never answers. the real web commands, no stubs
-$cfg = StoreConfig 'store-hang'
-$silent = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $silent.Start()
-try {
-    $env:ACTIONS_ID_TOKEN_REQUEST_URL = "http://127.0.0.1:$($silent.LocalEndpoint.Port)/token?v=1"; $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN = 'ask'
-    $cfg.sent.adapter = 'cosmos'; $cfg.sent.filter = $false; $cfg.sent.required = $false
-    $cfg.sent.args = @{ TenantId = 'tenant'; ClientId = 'client'; Endpoint = 'https://synthetic.documents.invalid/'; Database = 'feeds'; Container = 'sent'; Blob = 'https://synthetic.blob.invalid/sent'; Feed = 'demo'; Days = 14; Timeout = 2 }
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    Refuses { Run 'store-hang' $cfg } 'the file was sent, but not recorded'
-    Assert ($clock.Elapsed.TotalSeconds -lt 30 -and (Sent 'store-hang') -match 'three') 'store cosmos: a service that never answers does not hold the file'
-} finally { $silent.Stop(); Remove-Item Env:ACTIONS_ID_TOKEN_REQUEST_URL, Env:ACTIONS_ID_TOKEN_REQUEST_TOKEN }
