@@ -36,7 +36,7 @@ Test-DataAgent -Config ./settings.json
 Test-DataAgent -Config ./settings.json -Target qa
 ```
 
-the path or hashtable selects the real source, formatter and output name. logs and files are written as usual, including overwrites. no cleanup, sent filtering, receipts or configured destinations. this is not a sandbox: use a read-only source and review custom scripts first.
+the path or hashtable selects the real source, formatter and output name. logs and files are written as usual, including overwrites. no cleanup, sent filtering, receipts or configured destinations. this is not a sandbox: your source and formatter really run. if one of them is a script that sends something itself, like an email, a preview sends it too. use a read-only source and review custom scripts first.
 
 `-Target` actually sends. it looks up one destination in the job folder's separate `test-targets.json`, for example `{"qa":{"adapter":"./capture.ps1","args":{}}}`. a missing name fails before the source runs. only put approved test routes there. leave live delivery secrets out of the test environment.
 
