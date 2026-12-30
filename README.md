@@ -15,6 +15,23 @@ Invoke-DataAgent "$PSScriptRoot/settings.json"
 
 that is the whole job's `.ps1`. the run works in the settings file's folder. a secret stays out of the file: write `"env:NAME"` as the value and it is read from the environment when the run starts, and `{ "username": ..., "password": ... }` becomes a PSCredential. a script can still pass a hashtable instead of a path. [settings.json](examples/settings.json) and [job.ps1](examples/job.ps1) show SQL + CSV + email.
 
+## start small
+
+you don't need most of this. a job really only needs two things, where the rows come from and what file to write.
+
+```json
+{
+  "src": { "adapter": "csv", "args": { "Path": "in.csv" } },
+  "fmt": { "adapter": "csv", "args": { "Path": "out.csv" } }
+}
+```
+
+that runs, with the logging helper (Add-PrefixForLogging) installed. you get `out.csv` and the day's log. the log is always written. add a `dst` and it sends the file. [settings.json](examples/settings.json) is just a query that gets mailed out as a csv.
+
+the rest you add when you want it. leave `purgefiles` out and nothing is cleaned up. if you do set it, set `keepdays` with it, or it can remove every match. `file_format` gives you a dated file name. `dst` can be a list. `sent` skips rows it has already recorded.
+
+the code works the same way. each adapter is one file under `src`, `fmt`, `dst` or `sent`, and a run only loads the ones your settings name. so if you only want to mail csv files, you can fork this and delete the adapters you don't use. keep `fmt/text/frame.ps1` and `fmt/invoice/template.ps1` if you use `fmt.Prepend` or `fmt.Append`, the runner loads those itself for them. then trim the rest to match, all together: `FileList` in the manifest, CAPABILITIES.md, the tests (pins and package too) and what CI installs.
+
 ## what it supports
 
 read the [capability brief](DataAgent/CAPABILITIES.md) for the config contract, all thirteen built-in adapters, owned options versus helper pass-throughs, custom scripts, dependencies and limits. the same file ships in the gallery module, so an agent or person can inspect the installed contract without reading code or running a job.
