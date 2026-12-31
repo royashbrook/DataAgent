@@ -110,6 +110,52 @@ foreach ($last in 'failed', 'sending') {
     }
 }
 
+# hold false: whatever failed goes again on the next run, and nobody has to settle anything
+$cfg = StoreConfig 'store-free'
+$cfg.sent.hold = $false
+'' | Set-Content "$root/store-free/fail.flag"
+Refuses { Run 'store-free' $cfg } 'send refused'
+Assert (@(Records 'store-free')[0].status -eq 'failed' -and @(Records 'store-free')[0].error -match 'send refused') 'store hold false: any failed send is marked failed, with the error'
+Remove-Item "$root/store-free/fail.flag"
+$null = Run 'store-free' $cfg
+Assert (([regex]::Matches((Sent 'store-free'), 'three')).Count -eq 1 -and (@(Records 'store-free').status -join ' ') -eq 'settled sent') 'store hold false: it goes on the next run, which is green and closes the failed one'
+Assert ((Run 'store-free' $cfg) -match 'No data available') 'store hold false: and then it is not sent a third time'
+# the run was killed in the send, or the file went and the list was down after it
+$died = Get-Content "$root/store-free/record-001.json" -Raw | ConvertFrom-Json; $died.status = 'sending'
+$died | ConvertTo-Json -Depth 6 | Set-Content "$root/store-free/record-001.json"
+$null = Run 'store-free' $cfg
+Assert (([regex]::Matches((Sent 'store-free'), 'three')).Count -eq 2 -and (@(Records 'store-free').status -join ' ') -eq 'settled settled sent') 'store hold false: a run that died goes again, and stays green'
+# rows the source no longer has don't keep it red
+$died = Get-Content "$root/store-free/record-002.json" -Raw | ConvertFrom-Json; $died.status = 'sending'
+$died | ConvertTo-Json -Depth 6 | Set-Content "$root/store-free/record-002.json"
+'Id,Line,Text', '1,1,one', '9,1,new' | Set-Content "$root/store-free/in.csv"
+$log = Run 'store-free' $cfg
+Assert ((@(Records 'store-free')[-1].rows.key -join ' ') -eq '1,1 9,1' -and ($log -match 'not in the data any more: 1,2 2,1$') -and @(Records 'store-free')[-2].status -eq 'settled') 'store hold false: what is gone from the source is named once and closed'
+'Id,Line,Text' | Set-Content "$root/store-free/in.csv"
+$died = Get-Content "$root/store-free/record-003.json" -Raw | ConvertFrom-Json; $died.status = 'failed'
+$died | ConvertTo-Json -Depth 6 | Set-Content "$root/store-free/record-003.json"
+Assert ((Run 'store-free' $cfg) -match 'No data available' -and @(Records 'store-free')[-1].status -eq 'settled') 'store hold false: the same when the source has nothing at all'
+# two bad days in a row: the first one is not closed before something went
+$cfg = StoreConfig 'store-free-twice'; $cfg.sent.hold = $false
+'' | Set-Content "$root/store-free-twice/fail.flag"
+foreach ($day in 1, 2) { Refuses { Run 'store-free-twice' $cfg } 'send refused' }
+Remove-Item "$root/store-free-twice/fail.flag"
+$null = Run 'store-free-twice' $cfg
+Assert (([regex]::Matches((Sent 'store-free-twice'), 'three')).Count -eq 1 -and (@(Records 'store-free-twice').status -join ' ') -eq 'settled settled sent') 'store hold false: two bad days, one file after'
+# sent, and then a resend of it failed
+$cfg = StoreConfig 'store-free-resend'; $cfg.sent.hold = $false
+$null = Run 'store-free-resend' $cfg
+$cfg.sent.filter = $false; '' | Set-Content "$root/store-free-resend/fail.flag"
+Refuses { Run 'store-free-resend' $cfg } 'send refused'
+$cfg.sent.filter = $true; Remove-Item "$root/store-free-resend/fail.flag"
+$null = Run 'store-free-resend' $cfg
+Assert (([regex]::Matches((Sent 'store-free-resend'), 'three')).Count -eq 2 -and (@(Records 'store-free-resend').status -join ' ') -eq 'sent settled sent') 'store hold false: a failed resend goes on the next run'
+# the list is still needed: without it every row would go
+$cfg = StoreConfig 'store-free-down'; $cfg.sent.hold = $false
+Remove-Item "$root/store-free-down/store-up.flag"
+Refuses { Run 'store-free-down' $cfg } 'store is down'
+Assert (!(Test-Path "$root/store-free-down/sends.txt")) 'store hold false: no list, still no send'
+
 # settings that would send twice are refused before the source runs
 $cfg = StoreConfig 'store-refused'
 foreach ($name in 'key', 'Hash') { $cfg.sent.fields = @{ $name = 'Line' }; Refuses { Run 'store-refused' $cfg } "cannot use the name '$name'" }
