@@ -152,7 +152,7 @@ $null = Run 'store-free-resend' $cfg
 Assert (([regex]::Matches((Sent 'store-free-resend'), 'three')).Count -eq 2 -and (@(Records 'store-free-resend').status -join ' ') -eq 'sent settled sent') 'store hold false: a failed resend goes on the next run'
 # a store script that prints something: that is not a record, and each one is settled once
 $cfg = StoreConfig 'store-free-prints'; $cfg.sent.hold = $false
-($store -replace '(?m)^\$Record\.status = \$Phase$', '$Record.status = $Phase; if ($Phase -eq "settled") { Add-Content settles.txt "[$($Record.id)]"; "write confirmed" }') | Set-Content "$root/store-free-prints/store.ps1"
+'if ($Phase -eq "settled") { Add-Content settles.txt "[$($Record.id)]"; "write confirmed" }' | Add-Content "$root/store-free-prints/store.ps1"
 $null = Run 'store-free-prints' $cfg
 $bad = Get-Content "$root/store-free-prints/record-000.json" -Raw | ConvertFrom-Json; $bad.status = 'failed'
 $bad | ConvertTo-Json -Depth 6 | Set-Content "$root/store-free-prints/record-000.json"
