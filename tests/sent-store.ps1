@@ -150,6 +150,15 @@ Refuses { Run 'store-free-resend' $cfg } 'send refused'
 $cfg.sent.filter = $true; Remove-Item "$root/store-free-resend/fail.flag"
 $null = Run 'store-free-resend' $cfg
 Assert (([regex]::Matches((Sent 'store-free-resend'), 'three')).Count -eq 2 -and (@(Records 'store-free-resend').status -join ' ') -eq 'sent settled sent') 'store hold false: a failed resend goes on the next run'
+# a store script that prints something: that is not a record, and each one is settled once
+$cfg = StoreConfig 'store-free-prints'; $cfg.sent.hold = $false
+($store -replace '(?m)^\$Record\.status = \$Phase$', '$Record.status = $Phase; if ($Phase -eq "settled") { Add-Content settles.txt "[$($Record.id)]"; "write confirmed" }') | Set-Content "$root/store-free-prints/store.ps1"
+$null = Run 'store-free-prints' $cfg
+$bad = Get-Content "$root/store-free-prints/record-000.json" -Raw | ConvertFrom-Json; $bad.status = 'failed'
+$bad | ConvertTo-Json -Depth 6 | Set-Content "$root/store-free-prints/record-000.json"
+$bad.id = '001'; $bad.status = 'sent'; $bad | ConvertTo-Json -Depth 6 | Set-Content "$root/store-free-prints/record-001.json"
+$null = Run 'store-free-prints' $cfg
+Assert ((@(Get-Content "$root/store-free-prints/settles.txt") -join ' ') -eq '[000]' -and (@(Records 'store-free-prints').status -join ' ') -eq 'settled sent') 'store hold false: a store that prints settles each record once'
 # the list is still needed: without it every row would go
 $cfg = StoreConfig 'store-free-down'; $cfg.sent.hold = $false
 Remove-Item "$root/store-free-down/store-up.flag"

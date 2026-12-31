@@ -89,7 +89,7 @@ function Invoke-DataAgent {
                 })
                 # an open record whose keys have all gone since is closed, or it would come back once those are too old to read
                 $open = @(foreach ($past in $open) {
-                    if ($adapters.dst.Count -and !@($past.rows | Where-Object { $held.Contains($_.key) -or $owed.Contains($_.key) }).Count) { & $store -Phase settled -Record $past -Options $Config.sent.args }
+                    if ($adapters.dst.Count -and !@($past.rows | Where-Object { $held.Contains($_.key) -or $owed.Contains($_.key) }).Count) { $null = & $store -Phase settled -Record $past -Options $Config.sent.args }
                     else { $past }
                 })
             }
